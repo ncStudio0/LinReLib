@@ -251,6 +251,87 @@ local SaveManager = {} do
         return true
     end
 
+    function SaveManager:GetConfigJSON()
+        local data = { objects = {} }
+
+        for idx, toggle in next, self.Library.Toggles do
+            if not toggle.Type then continue end
+            if not self.Parser[toggle.Type] then continue end
+            if self.Ignore[idx] then continue end
+
+            table.insert(data.objects, self.Parser[toggle.Type].Save(idx, toggle))
+        end
+
+        for idx, option in next, self.Library.Options do
+            if not option.Type then continue end
+            if not self.Parser[option.Type] then continue end
+            if self.Ignore[idx] then continue end
+
+            table.insert(data.objects, self.Parser[option.Type].Save(idx, option))
+        end
+
+        local success, encoded = pcall(function()
+            return HttpService:JSONEncode(data)
+        end)
+
+        if not success then
+            return false, 'failed to encode config: ' .. tostring(encoded)
+        end
+
+        return true, encoded
+    end
+
+    function SaveManager:ImportConfig(json)
+        if typeof(json) ~= 'string' or json:gsub('%s', '') == '' then
+            return false, 'config input is empty'
+        end
+
+        local started = os.clock()
+        local decodeSuccess, decoded = pcall(function()
+            return HttpService:JSONDecode(json)
+        end)
+
+        if not decodeSuccess then
+            return false, 'invalid JSON: ' .. tostring(decoded)
+        end
+
+        if typeof(decoded) ~= 'table' or typeof(decoded.objects) ~= 'table' then
+            return false, 'invalid config format (expected an objects table)'
+        end
+
+        local loaded, failed, skipped = 0, 0, 0
+
+        for _, item in ipairs(decoded.objects) do
+            if typeof(item) ~= 'table' or typeof(item.type) ~= 'string' or typeof(item.idx) ~= 'string' then
+                failed += 1
+                continue
+            end
+
+            local parser = self.Parser[item.type]
+            if not parser or self.Ignore[item.idx] then
+                skipped += 1
+                continue
+            end
+
+            local success = pcall(function()
+                parser.Load(item.idx, item)
+            end)
+
+            if success then
+                loaded += 1
+            else
+                failed += 1
+            end
+        end
+
+        return true, {
+            Loaded = loaded,
+            Failed = failed,
+            Skipped = skipped,
+            Time = os.clock() - started
+        }
+    end
+
     function SaveManager:Load(name)
         if (not name) then
             return false, 'no config file is selected'
@@ -456,6 +537,51 @@ local SaveManager = {} do
             self.Library.Options.SaveManager_ConfigList:SetValue(nil)
         end)
 
+        section:AddButton('Export config', function()
+            local success, json = self:GetConfigJSON()
+            if not success then
+                self.Library:Notify('Failed to export config: ' .. tostring(json))
+                return
+            end
+
+            local clipboard = setclipboard or toclipboard
+            if typeof(clipboard) ~= 'function' then
+                self.Library:Notify('Clipboard function unavailable')
+                return
+            end
+
+            local copied, err = pcall(clipboard, json)
+            if not copied then
+                self.Library:Notify('Failed to copy config: ' .. tostring(err))
+                return
+            end
+
+            self.Library:Notify(string.format('Exported config (%d characters)', #json))
+        end)
+
+        section:AddInput('SaveManager_ImportJSON', {
+            Text = 'Import config JSON',
+            Placeholder = 'Paste config JSON here'
+        })
+
+        section:AddButton('Import config', function()
+            local json = self.Library.Options.SaveManager_ImportJSON.Value
+            local success, result = self:ImportConfig(json)
+
+            if not success then
+                self.Library:Notify('Failed to import config: ' .. tostring(result))
+                return
+            end
+
+            self.Library:Notify(string.format(
+                'Imported %d settings in %.3f seconds (%d failed, %d skipped)',
+                result.Loaded,
+                result.Time,
+                result.Failed,
+                result.Skipped
+            ))
+        end)
+
         section:AddDivider()
 
         section:AddDropdown('SaveManager_ConfigList', { Text = 'Config list', Values = self:RefreshConfigList(), AllowNull = true })
@@ -527,7 +653,7 @@ local SaveManager = {} do
         self.AutoloadConfigLabel = section:AddLabel("Current autoload config: " .. self:GetAutoloadConfig(), true)
 
         -- self:LoadAutoloadConfig()
-        self:SetIgnoreIndexes({ 'SaveManager_ConfigList', 'SaveManager_ConfigName' })
+        self:SetIgnoreIndexes({ 'SaveManager_ConfigList', 'SaveManager_ConfigName', 'SaveManager_ImportJSON' })
     end
 
     SaveManager:BuildFolderTree()
